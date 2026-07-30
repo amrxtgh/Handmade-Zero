@@ -1,12 +1,20 @@
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <sys/mman.h>
+#include <math.h>
 
+
+#define Pi32			3.14159265359f
 
 #define internal        static
 #define local_persist   static
@@ -40,6 +48,26 @@ struct sdl_sound_output {
 	int WavePeriod;
 	int BytesPerSample;
 };
+
+internal void 
+InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream, int SampleToWrite) 
+{
+	int BufferSize = SampleToWrite * SoundOutput->BytesPerSample;
+	int16_t *SampleBuffer = (int16_t *)alloca(BufferSize);
+
+	int16_t *SampleOut = SampleBuffer;
+	for (int SampleIndex = 0; SampleIndex < SampleToWrite; ++SampleIndex) {
+		float t = (float)SoundOutput->RunningSampleIndex / (float)SoundOutput->SamplePerSecond;
+		float SineValue = sinf(t * 2.0f * Pi32 * (float)SoundOutput->ToneHz);
+
+		int16_t SampleValue = (int16_t)(SineValue * SoundOutput->ToneVolume);
+
+		*SampleOut++ = SampleValue;
+		*SampleOut++ = SampleValue;
+		SoundOutput->RunningSampleIndex++;
+	}
+	SDL_PutAudioStreamData(AudioStream, SampleBuffer, BufferSize);
+}
 
 internal sdl_window_dimensions
 GetWindowDimensions(SDL_Window *Window) 
@@ -112,7 +140,7 @@ RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) 
 }
 
 int main(int argc, char *argv[]) {
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
         SDL_Log("SDL could not initialize! SDL error: %s\n", SDL_GetError());
         return 1;
     }
@@ -144,6 +172,27 @@ int main(int argc, char *argv[]) {
 
     ResizeBackbuffer(Renderer, &GlobalBackBuffer, 1280, 720);
 
+	SDL_AudioSpec AudioSpec = {};
+	AudioSpec.format = SDL_AUDIO_S16LE;   // Signed 16-bit Little Endian PCM
+	AudioSpec.channels = 2;
+	AudioSpec.freq = 48000;
+
+	SDL_AudioStream *AudioStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+			&AudioSpec,
+			NULL,
+			NULL);
+	if (!AudioStream) {
+		SDL_Log("Failed to open audio device stream: %s\n", SDL_GetError());
+	}
+	SDL_ResumeAudioStreamDevice(AudioStream);
+
+	sdl_sound_output SoundOutput = {};
+	SoundOutput.SamplePerSecond = 48000;
+	SoundOutput.ToneHz = 256;
+	SoundOutput.ToneVolume = 3000;
+	SoundOutput.BytesPerSample = sizeof(int16_t) * 2;
+
+
     int XOffset = 0;
     int YOffset = 0;
 
@@ -162,9 +211,11 @@ int main(int argc, char *argv[]) {
 		}
 		if (KeyboardState[SDL_SCANCODE_W] || KeyboardState[SDL_SCANCODE_UP]) {
 			Input.MoveY -= 4;
+			SoundOutput.ToneHz += 2;
 		}
 		if (KeyboardState[SDL_SCANCODE_S] || KeyboardState[SDL_SCANCODE_DOWN]) {
 			Input.MoveY += 4;
+			SoundOutput.ToneHz -= 2;
 		}
 		if (KeyboardState[SDL_SCANCODE_A] || KeyboardState[SDL_SCANCODE_LEFT]) {
 			Input.MoveX -= 4;
@@ -172,6 +223,17 @@ int main(int argc, char *argv[]) {
 		if (KeyboardState[SDL_SCANCODE_D] || KeyboardState[SDL_SCANCODE_RIGHT]) {
 			Input.MoveX += 4;
 		}
+		if (SoundOutput.ToneHz < 50) SoundOutput.ToneHz = 50;
+		int TargetQueueBytes = (SoundOutput.SamplePerSecond / 15) * SoundOutput.BytesPerSample;
+		int CurrentQueueBytes = SDL_GetAudioStreamQueued(AudioStream); 
+
+		if (CurrentQueueBytes < TargetQueueBytes) {
+			int BytesToWrite = TargetQueueBytes - CurrentQueueBytes;
+			int SampleToWrite = BytesToWrite / SoundOutput.BytesPerSample;
+
+			InitAudioBuffer(&SoundOutput, AudioStream, SampleToWrite);
+		};
+ 
 
         XOffset += Input.MoveX;
         YOffset += Input.MoveY;
@@ -186,8 +248,10 @@ int main(int argc, char *argv[]) {
         SDL_RenderTexture(Renderer, GlobalTexture, NULL, NULL);
         SDL_RenderPresent(Renderer);
     }
+	SDL_DestroyAudioStream(AudioStream);
     if (GlobalBackBuffer.Memory) {
-        munmap(GlobalBackBuffer.Memory, GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
+        munmap(GlobalBackBuffer.Memory,
+				GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
     }
     if (GlobalTexture) SDL_DestroyTexture(GlobalTexture);
     SDL_DestroyRenderer(Renderer);
