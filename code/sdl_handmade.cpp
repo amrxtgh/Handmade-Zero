@@ -32,7 +32,18 @@ struct game_input {
 	bool ActionButton;
 };
 
-internal sdl_window_dimensions GetWindowDimensions(SDL_Window *Window) {
+struct sdl_sound_output {
+	int SamplePerSecond;
+	int ToneHz;
+	int16_t ToneVolume;
+	uint32_t RunningSampleIndex;
+	int WavePeriod;
+	int BytesPerSample;
+};
+
+internal sdl_window_dimensions
+GetWindowDimensions(SDL_Window *Window) 
+{
 	sdl_window_dimensions Result;
 	SDL_GetWindowSize(Window,
 			&Result.Width,
@@ -48,7 +59,8 @@ global_variable sdl_window_buffer GlobalBackBuffer;
 global_variable SDL_Texture* GlobalTexture = nullptr;
 
 // This function rebuilds everything old memory is replaced by the new 
-internal void ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, int Height) {
+internal void 
+ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, int Height) {
 	if (Buffer->Memory) {
 		munmap(Buffer->Memory, Buffer->Width * Buffer->Height * Buffer->BytesPerPixel);
 		Buffer->Memory = nullptr;
@@ -66,7 +78,12 @@ internal void ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer
 
     // Allocating the raw memory
     int BufferSize = Buffer->Width * Buffer->Height * Buffer->BytesPerPixel;
-    Buffer->Memory = mmap(0, BufferSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    Buffer->Memory = mmap(0,
+			BufferSize,
+			PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS,
+			-1,
+			0);
 
     GlobalTexture = SDL_CreateTexture(
         Renderer,
@@ -85,11 +102,10 @@ RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) 
         for (int X = 0; X < Buffer->Width; ++X) {
             uint8_t Blue = (X + BlueOffset);
             uint8_t Green = (Y + GreenOffset);
-            // uint8_t Red = 0;
-            // uint8_t Alpha = 255;
+            uint8_t Red = 0;
+            uint8_t Alpha = 255;
 
-            // *Pixel++ = ((Alpha << 24) | (Red << 16) | (Green << 8) | Blue);
-			*Pixel++ = ((255 << 24) | (Green << 8) | Blue);
+            *Pixel++ = ((Alpha << 24) | (Red << 16) | (Green << 8) | Blue);
         }
         Row += Buffer->Pitch;
     }
