@@ -1,5 +1,8 @@
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_video.h>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <sys/mman.h>
@@ -23,18 +26,32 @@ struct sdl_window_dimensions {
 	int Height;
 };
 
+struct game_input {
+	int MoveX;
+	int MoveY;
+	bool ActionButton;
+};
+
 internal sdl_window_dimensions GetWindowDimensions(SDL_Window *Window) {
 	sdl_window_dimensions Result;
-	SDL_GetWindowSize(Window, &Result.Width, &Result.Height);
+	SDL_GetWindowSize(Window,
+			&Result.Width,
+			&Result.Height);
+
 	return Result;
 }
 
+// Kind of RAM image 
 global_variable sdl_window_buffer GlobalBackBuffer;
+
+// Texture lives inside the GPU vram
 global_variable SDL_Texture* GlobalTexture = nullptr;
 
+// This function rebuilds everything old memory is replaced by the new 
 internal void ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, int Height) {
-    if (Buffer->Memory) {
-        munmap(Buffer->Memory, Buffer->Width * Buffer->Height * Buffer->BytesPerPixel);
+	if (Buffer->Memory) {
+		munmap(Buffer->Memory, Buffer->Width * Buffer->Height * Buffer->BytesPerPixel);
+		Buffer->Memory = nullptr;
     }
     if (GlobalTexture) {
         SDL_DestroyTexture(GlobalTexture);
@@ -60,17 +77,19 @@ internal void ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer
     );
 }
 
-internal void RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
+internal void
+RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
     uint8_t *Row = (uint8_t *)Buffer->Memory;
     for (int Y = 0; Y < Buffer->Height; ++Y) {
         uint32_t *Pixel = (uint32_t *)Row;
         for (int X = 0; X < Buffer->Width; ++X) {
             uint8_t Blue = (X + BlueOffset);
-            uint8_t Green = (X + GreenOffset);
-            uint8_t Red = 0;
-            uint8_t Alpha = 255;
+            uint8_t Green = (Y + GreenOffset);
+            // uint8_t Red = 0;
+            // uint8_t Alpha = 255;
 
-            *Pixel++ = ((Alpha << 24) | (Red << 16) | (Green << 8) | Blue);
+            // *Pixel++ = ((Alpha << 24) | (Red << 16) | (Green << 8) | Blue);
+			*Pixel++ = ((255 << 24) | (Green << 8) | Blue);
         }
         Row += Buffer->Pitch;
     }
@@ -107,32 +126,47 @@ int main(int argc, char *argv[]) {
     }
 
 
-
     ResizeBackbuffer(Renderer, &GlobalBackBuffer, 1280, 720);
 
     int XOffset = 0;
     int YOffset = 0;
 
+	// Game Loop
     while (GlobalRunning) {
         SDL_Event Event;
-        while (SDL_PollEvent(&Event)) {
+		        while (SDL_PollEvent(&Event)) {
             if (Event.type == SDL_EVENT_QUIT) {
                 GlobalRunning = false;
-            } else if (Event.type == SDL_EVENT_KEY_DOWN) {
-                if (Event.key.key == SDLK_ESCAPE) {
-                    GlobalRunning = false;
-                }
-            }
+            } 
         }
-        RenderWeirdGradient(&GlobalBackBuffer, XOffset, YOffset);
+		game_input Input {};
+		const bool *KeyboardState = SDL_GetKeyboardState(NULL);
+		if (KeyboardState[SDL_SCANCODE_ESCAPE]) {
+			GlobalRunning = false;
+		}
+		if (KeyboardState[SDL_SCANCODE_W] || KeyboardState[SDL_SCANCODE_UP]) {
+			Input.MoveY -= 4;
+		}
+		if (KeyboardState[SDL_SCANCODE_S] || KeyboardState[SDL_SCANCODE_DOWN]) {
+			Input.MoveY += 4;
+		}
+		if (KeyboardState[SDL_SCANCODE_A] || KeyboardState[SDL_SCANCODE_LEFT]) {
+			Input.MoveX -= 4;
+		}
+		if (KeyboardState[SDL_SCANCODE_D] || KeyboardState[SDL_SCANCODE_RIGHT]) {
+			Input.MoveX += 4;
+		}
 
-        XOffset += 100;
-        YOffset += 200;
+        XOffset += Input.MoveX;
+        YOffset += Input.MoveY;
+
+        RenderWeirdGradient(&GlobalBackBuffer, XOffset, YOffset);
 
         SDL_UpdateTexture(GlobalTexture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
 
         // memcpy(WindowSurface->pixels, GlobalBackBuffer.Memory,
         //     GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
+
         SDL_RenderTexture(Renderer, GlobalTexture, NULL, NULL);
         SDL_RenderPresent(Renderer);
     }
