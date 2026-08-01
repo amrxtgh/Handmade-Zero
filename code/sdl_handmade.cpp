@@ -6,7 +6,6 @@
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -48,26 +47,6 @@ struct sdl_sound_output {
 	int WavePeriod;
 	int BytesPerSample;
 };
-
-internal void 
-InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream, int SampleToWrite) 
-{
-	int BufferSize = SampleToWrite * SoundOutput->BytesPerSample;
-	int16_t *SampleBuffer = (int16_t *)alloca(BufferSize);
-
-	int16_t *SampleOut = SampleBuffer;
-	for (int SampleIndex = 0; SampleIndex < SampleToWrite; ++SampleIndex) {
-		float t = (float)SoundOutput->RunningSampleIndex / (float)SoundOutput->SamplePerSecond;
-		float SineValue = sinf(t * 2.0f * Pi32 * (float)SoundOutput->ToneHz);
-
-		int16_t SampleValue = (int16_t)(SineValue * SoundOutput->ToneVolume);
-
-		*SampleOut++ = SampleValue;
-		*SampleOut++ = SampleValue;
-		SoundOutput->RunningSampleIndex++;
-	}
-	SDL_PutAudioStreamData(AudioStream, SampleBuffer, BufferSize);
-}
 
 internal sdl_window_dimensions
 GetWindowDimensions(SDL_Window *Window) 
@@ -122,6 +101,27 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
     );
 }
 
+internal void 
+InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream, int SampleToWrite) 
+{
+	int BufferSize = SampleToWrite * SoundOutput->BytesPerSample;
+	int16_t *SampleBuffer = (int16_t *)alloca(BufferSize);
+	int16_t *SampleOut = SampleBuffer;
+
+	int SquareWavePeriod = SoundOutput->SamplePerSecond / SoundOutput->ToneHz;
+	int HalfSquareWavePeriod = SquareWavePeriod / 2;
+	for (int SampleIndex = 0; SampleIndex < SampleToWrite; ++SampleIndex) 
+	{
+		int CyclePosition = SoundOutput->RunningSampleIndex % SquareWavePeriod;
+		int16_t SampleValue = (CyclePosition < HalfSquareWavePeriod) ? SoundOutput->ToneVolume : -SoundOutput->ToneVolume;
+
+		*SampleOut++ = SampleValue;
+		*SampleOut++ = SampleValue;
+
+		SoundOutput->RunningSampleIndex++;
+	}
+	SDL_PutAudioStreamData(AudioStream, SampleBuffer, BufferSize);
+}
 internal void
 RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
     uint8_t *Row = (uint8_t *)Buffer->Memory;
