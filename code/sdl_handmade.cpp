@@ -12,7 +12,6 @@
 #include <sys/mman.h>
 #include <math.h>
 
-
 #define Pi32			3.14159265359f
 
 #define internal        static
@@ -122,6 +121,7 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream, int
 	}
 	SDL_PutAudioStreamData(AudioStream, SampleBuffer, BufferSize);
 }
+
 internal void
 RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
     uint8_t *Row = (uint8_t *)Buffer->Memory;
