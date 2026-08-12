@@ -6,13 +6,18 @@
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <sys/mman.h>
 #include <math.h>
 
-#define Pi32			3.14159265359f
+
+using real32 = float;
+using int16 = int16_t;
+
+const real32 Pi32 = 3.14159265359f;
 
 #define internal        static
 #define local_persist   static
@@ -40,11 +45,17 @@ struct game_input {
 
 struct sdl_sound_output {
 	int SamplePerSecond;
-	int ToneHz;
+	int ToneHz;       			// The pitch of the sound 
 	int16_t ToneVolume;
 	uint32_t RunningSampleIndex;
-	int WavePeriod;
 	int BytesPerSample;
+	int WavePeriod;
+	
+	// The actual SDL3 "pipe" we push audio
+	SDL_AudioStream* Stream;
+	int TargetBufferBytes; // How many bytes ahead of the play cursor we want to stay
+	int MaxSamplesPerFrame; // The absolute maximum samples we could write in a single game frame
+	int16* SampleBuffer; 	// The actual block of memory to write the math data
 };
 
 internal sdl_window_dimensions
@@ -101,26 +112,47 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
 }
 
 internal void 
-InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream, int SampleToWrite) 
+InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream) 
 {
-	int BufferSize = SampleToWrite * SoundOutput->BytesPerSample;
-	int16_t *SampleBuffer = (int16_t *)alloca(BufferSize);
-	int16_t *SampleOut = SampleBuffer;
+	SoundOutput->Stream = AudioStream;
 
-	int SquareWavePeriod = SoundOutput->SamplePerSecond / SoundOutput->ToneHz;
-	int HalfSquareWavePeriod = SquareWavePeriod / 2;
-	for (int SampleIndex = 0; SampleIndex < SampleToWrite; ++SampleIndex) 
-	{
-		int CyclePosition = SoundOutput->RunningSampleIndex % SquareWavePeriod;
-		int16_t SampleValue = (CyclePosition < HalfSquareWavePeriod) ? SoundOutput->ToneVolume : -SoundOutput->ToneVolume;
 
-		*SampleOut++ = SampleValue;
-		*SampleOut++ = SampleValue;
+	// Calculate Latency rules 
+	real32 LatencySafetySecond = 1.0f/15.0f;
+	SoundOutput->TargetBufferBytes = SoundOutput->SamplePerSecond * SoundOutput->BytesPerSample * LatencySafetySecond;
 
-		SoundOutput->RunningSampleIndex++;
+	// Allocate the workspace buffer big enough to hold 1/30th of a second of audio max per frame
+	// Only allocate if not already allocated (first call only)
+	if (SoundOutput->SampleBuffer == NULL) {
+		SoundOutput->MaxSamplesPerFrame = SoundOutput->SamplePerSecond / 30;
+		SoundOutput->SampleBuffer = (int16_t*)SDL_malloc(SoundOutput->MaxSamplesPerFrame * SoundOutput->BytesPerSample);
 	}
-	SDL_PutAudioStreamData(AudioStream, SampleBuffer, BufferSize);
+
+	// Look at the `SoundOutput` structure and execute three phase:
+	int QueuedBytes = SDL_GetAudioStreamQueued(SoundOutput->Stream);
+	int BytesToWrite = SoundOutput->TargetBufferBytes - QueuedBytes;
+	if (BytesToWrite > 0) {
+		int SamplesToWrite = BytesToWrite / SoundOutput->BytesPerSample;
+
+		if (SamplesToWrite > SoundOutput->MaxSamplesPerFrame) {
+			SamplesToWrite = SoundOutput->MaxSamplesPerFrame;
+		}
+		// generate (write numbers into our SampleBuffer array)
+		int16_t* DestSample = SoundOutput->SampleBuffer;
+		float Period = (float)SoundOutput->SamplePerSecond / (float)SoundOutput->ToneHz;
+		for (int i = 0; i < SamplesToWrite; ++i) {
+			// sine wave generation 
+			float RadianPhase = 6.283185f * ((float)SoundOutput->RunningSampleIndex / Period);
+			int16_t SampleValue = (int16_t)(std::sin(RadianPhase) * SoundOutput->ToneVolume);
+			*DestSample++ = SampleValue;
+			*DestSample++ = SampleValue;
+
+			SoundOutput->RunningSampleIndex++;
+		}
+		SDL_PutAudioStreamData(SoundOutput->Stream, SoundOutput->SampleBuffer, SamplesToWrite*SoundOutput->BytesPerSample);
+	}
 }
+
 
 internal void
 RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
@@ -145,7 +177,6 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    // SDL_Window *Window = SDL_CreateWindow("Handmade Zero", 1280, 720, 0);
     
     SDL_PropertiesID Props = SDL_CreateProperties();
     SDL_SetStringProperty(Props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Handmade Zero");
@@ -172,6 +203,7 @@ int main(int argc, char *argv[]) {
 
     ResizeBackbuffer(Renderer, &GlobalBackBuffer, 1280, 720);
 
+  // Telling SDL3; the kind of format we want to generate 
 	SDL_AudioSpec AudioSpec = {};
 	AudioSpec.format = SDL_AUDIO_S16LE;   // Signed 16-bit Little Endian PCM
 	AudioSpec.channels = 2;
@@ -228,10 +260,7 @@ int main(int argc, char *argv[]) {
 		int CurrentQueueBytes = SDL_GetAudioStreamQueued(AudioStream); 
 
 		if (CurrentQueueBytes < TargetQueueBytes) {
-			int BytesToWrite = TargetQueueBytes - CurrentQueueBytes;
-			int SampleToWrite = BytesToWrite / SoundOutput.BytesPerSample;
-
-			InitAudioBuffer(&SoundOutput, AudioStream, SampleToWrite);
+			InitAudioBuffer(&SoundOutput, AudioStream);
 		};
  
 
@@ -243,17 +272,17 @@ int main(int argc, char *argv[]) {
         SDL_UpdateTexture(GlobalTexture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
 
         // memcpy(WindowSurface->pixels, GlobalBackBuffer.Memory,
-        //     GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
+        // GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
 
         SDL_RenderTexture(Renderer, GlobalTexture, NULL, NULL);
         SDL_RenderPresent(Renderer);
     }
-	SDL_DestroyAudioStream(AudioStream);
     if (GlobalBackBuffer.Memory) {
         munmap(GlobalBackBuffer.Memory,
 				GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
     }
     if (GlobalTexture) SDL_DestroyTexture(GlobalTexture);
+		SDL_DestroyAudioStream(AudioStream);
     SDL_DestroyRenderer(Renderer);
     SDL_Quit();
     return 0;
