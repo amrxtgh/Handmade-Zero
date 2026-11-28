@@ -1,18 +1,31 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_render.h>
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <sys/mman.h>
 #include <math.h>
+#include <time.h>
 
+#if defined(__x86_64__)
+    #if defined(_MSC_VER)
+        #include <intrin.h>
+    #else
+        #include <x86intrin.h>
+    #endif
+#endif
 
 using real32 = float;
 using int16 = int16_t;
@@ -27,10 +40,10 @@ global_variable bool GlobalRunning = true;
 
 struct sdl_window_buffer {
     void *Memory;
-    int Width;
-    int Height;
-    int BytesPerPixel;
-    int Pitch;
+	int Width;
+	int Height;
+	int BytesPerPixel;
+	int Pitch;
 };
 struct sdl_window_dimensions {
 	int Width;
@@ -76,31 +89,40 @@ global_variable sdl_window_buffer GlobalBackBuffer;
 global_variable SDL_Texture* GlobalTexture = nullptr;
 
 // This function rebuilds everything old memory is replaced by the new 
-internal void 
+internal bool
 ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, int Height) {
-	if (Buffer->Memory) {
-		munmap(Buffer->Memory, Buffer->Width * Buffer->Height * Buffer->BytesPerPixel);
-		Buffer->Memory = nullptr;
-    }
-    if (GlobalTexture) {
-        SDL_DestroyTexture(GlobalTexture);
-        GlobalTexture = nullptr;
-    }
-    
-    // Set Dimensions 
+	if (Buffer->Memory != nullptr && Buffer->Memory != MAP_FAILED) {
+		if (munmap(Buffer->Memory, Buffer->Width * Buffer->Height * Buffer->BytesPerPixel) != 0) {
+			SDL_Log("munmap failed, errno=%d", errno);
+			return false;
+		};
+	}
+
+	Buffer->Memory = nullptr;
+	if (GlobalTexture) {
+		SDL_DestroyTexture(GlobalTexture);
+		GlobalTexture = nullptr;
+	}
+
+	// Set Dimensions 
     Buffer->Width = Width;
     Buffer->Height = Height;
     Buffer->BytesPerPixel = 4;
     Buffer->Pitch = Buffer->Width * Buffer->BytesPerPixel;
 
     // Allocating the raw memory
-    int BufferSize = Buffer->Width * Buffer->Height * Buffer->BytesPerPixel;
-    Buffer->Memory = mmap(0,
+    size_t BufferSize = size_t(Buffer->Width) * size_t(Buffer->Height) * size_t(Buffer->BytesPerPixel);
+    void *NewMemory = mmap(0,
 			BufferSize,
 			PROT_READ | PROT_WRITE,
 			MAP_PRIVATE | MAP_ANONYMOUS,
 			-1,
 			0);
+	if (NewMemory == MAP_FAILED) {
+		SDL_Log("mmap failed, errno=%d", errno);
+		return false;
+	}
+	Buffer->Memory = NewMemory;
 
     GlobalTexture = SDL_CreateTexture(
         Renderer,
@@ -109,6 +131,13 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
         Buffer->Width,
         Buffer->Height
     );
+	if (!GlobalTexture) {
+		SDL_Log("SDL_CreateTexture failed: %s", SDL_GetError());
+		munmap(Buffer->Memory, BufferSize);
+		Buffer->Memory = nullptr;
+		return false;
+	}
+	return true;
 }
 
 internal void 
@@ -153,7 +182,7 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
 	}
 }
 
-
+// it calculates the each pixels and writes it to the RAM
 internal void
 RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
     uint8_t *Row = (uint8_t *)Buffer->Memory;
@@ -165,7 +194,10 @@ RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) 
             uint8_t Red = 0;
             uint8_t Alpha = 255;
 
-            *Pixel++ = ((Alpha << 24) | (Red << 16) | (Green << 8) | Blue);
+            *Pixel++ = (uint32_t(Alpha) << 24) |
+				(uint32_t(Red) << 16) |
+				(uint32_t(Green) << 8) |
+				uint32_t(Blue);
         }
         Row += Buffer->Pitch;
     }
@@ -201,7 +233,12 @@ int main(int argc, char *argv[]) {
     }
 
 
-    ResizeBackbuffer(Renderer, &GlobalBackBuffer, 1280, 720);
+	if (!ResizeBackbuffer(Renderer, &GlobalBackBuffer, 1280, 720)) {
+		SDL_DestroyRenderer(Renderer);
+		SDL_DestroyWindow(Window);
+		SDL_Quit();
+		return 1;
+	}
 
   // Telling SDL3; the kind of format we want to generate 
 	SDL_AudioSpec AudioSpec = {};
@@ -228,14 +265,45 @@ int main(int argc, char *argv[]) {
     int XOffset = 0;
     int YOffset = 0;
 
+	uint64_t PerfCountFrequency = SDL_GetPerformanceFrequency();	// returns the number of clock ticks per second 
+	uint64_t LastCounter = SDL_GetPerformanceCounter();				// returns high-resoultions timer ticks
+	uint64_t LastCycleCount = __rdtsc();
+
 	// Game Loop
     while (GlobalRunning) {
-        SDL_Event Event;
-		        while (SDL_PollEvent(&Event)) {
-            if (Event.type == SDL_EVENT_QUIT) {
-                GlobalRunning = false;
-            } 
-        }
+		SDL_Event Event;
+		while (SDL_PollEvent(&Event)) {
+			if (Event.type == SDL_EVENT_QUIT ||
+				Event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+				GlobalRunning = false;
+			}
+			else if (Event.type == SDL_EVENT_WINDOW_RESIZED ||
+					 Event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+				int NewWidth = 0;
+				int NewHeight = 0;
+
+				if (SDL_GetRenderOutputSize(Renderer, &NewWidth, &NewHeight) &&
+					NewWidth > 0 && NewHeight > 0 &&
+					(NewWidth != GlobalBackBuffer.Width ||
+					 NewHeight != GlobalBackBuffer.Height)) {
+					SDL_Log("Resizing Backbuffer to %d x %d", NewWidth, NewHeight);
+
+					if (!ResizeBackbuffer(Renderer, &GlobalBackBuffer,
+										  NewWidth, NewHeight)) {
+						GlobalRunning = false;
+					}
+				}
+			}
+
+			if (!GlobalRunning) {
+				break; // stop processing events
+			}
+		}
+
+		if (!GlobalRunning) {
+			break; // leave the game loop before rendering
+		}
+
 		game_input Input {};
 		const bool *KeyboardState = SDL_GetKeyboardState(NULL);
 		if (KeyboardState[SDL_SCANCODE_ESCAPE]) {
@@ -269,6 +337,7 @@ int main(int argc, char *argv[]) {
 
         RenderWeirdGradient(&GlobalBackBuffer, XOffset, YOffset);
 
+		// it uploads the RAM image to GPU memory
         SDL_UpdateTexture(GlobalTexture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
 
         // memcpy(WindowSurface->pixels, GlobalBackBuffer.Memory,
