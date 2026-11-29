@@ -4,6 +4,7 @@
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_oldnames.h>
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_stdinc.h>
@@ -39,6 +40,7 @@ const real32 Pi32 = 3.14159265359f;
 global_variable bool GlobalRunning = true;
 
 struct sdl_window_buffer {
+	SDL_Texture *Texture;
     void *Memory;
 	int Width;
 	int Height;
@@ -72,21 +74,20 @@ struct sdl_sound_output {
 };
 
 internal sdl_window_dimensions
-GetWindowDimensions(SDL_Window *Window) 
+GetRendererOutputDimensions(SDL_Renderer *Renderer) 
 {
-	sdl_window_dimensions Result;
-	SDL_GetWindowSize(Window,
-			&Result.Width,
-			&Result.Height);
-
+	sdl_window_dimensions Result = {};
+	if (!SDL_GetCurrentRenderOutputSize(Renderer, &Result.Width, &Result.Height)) {
+		SDL_Log("Couldn't get renderer output size: %s", SDL_GetError());
+		Result.Width=0;
+		Result.Height=0;
+	}	
 	return Result;
 }
 
 // Kind of RAM image 
 global_variable sdl_window_buffer GlobalBackBuffer;
 
-// Texture lives inside the GPU vram
-global_variable SDL_Texture* GlobalTexture = nullptr;
 
 // This function rebuilds everything old memory is replaced by the new 
 internal bool
@@ -99,9 +100,9 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
 	}
 
 	Buffer->Memory = nullptr;
-	if (GlobalTexture) {
-		SDL_DestroyTexture(GlobalTexture);
-		GlobalTexture = nullptr;
+	if (Buffer->Texture) {
+		SDL_DestroyTexture(Buffer->Texture);
+		Buffer->Texture = nullptr;
 	}
 
 	// Set Dimensions 
@@ -124,14 +125,14 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
 	}
 	Buffer->Memory = NewMemory;
 
-    GlobalTexture = SDL_CreateTexture(
+    Buffer->Texture = SDL_CreateTexture(
         Renderer,
         SDL_PIXELFORMAT_ARGB8888,
         SDL_TEXTUREACCESS_STREAMING,
         Buffer->Width,
         Buffer->Height
     );
-	if (!GlobalTexture) {
+	if (!Buffer->Texture) {
 		SDL_Log("SDL_CreateTexture failed: %s", SDL_GetError());
 		munmap(Buffer->Memory, BufferSize);
 		Buffer->Memory = nullptr;
@@ -279,17 +280,18 @@ int main(int argc, char *argv[]) {
 			}
 			else if (Event.type == SDL_EVENT_WINDOW_RESIZED ||
 					 Event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-				int NewWidth = 0;
-				int NewHeight = 0;
 
-				if (SDL_GetRenderOutputSize(Renderer, &NewWidth, &NewHeight) &&
-					NewWidth > 0 && NewHeight > 0 &&
-					(NewWidth != GlobalBackBuffer.Width ||
-					 NewHeight != GlobalBackBuffer.Height)) {
-					SDL_Log("Resizing Backbuffer to %d x %d", NewWidth, NewHeight);
+				sdl_window_dimensions NewDimensions =
+					GetRendererOutputDimensions(Renderer);
+
+				if (NewDimensions.Width>0 &&
+					NewDimensions.Height>0 &&
+					(NewDimensions.Width != GlobalBackBuffer.Width ||
+					 NewDimensions.Height != GlobalBackBuffer.Height)) {
+					SDL_Log("Resizing Backbuffer to %d x %d", NewDimensions.Width, NewDimensions.Width);
 
 					if (!ResizeBackbuffer(Renderer, &GlobalBackBuffer,
-										  NewWidth, NewHeight)) {
+										  NewDimensions.Width, NewDimensions.Height)) {
 						GlobalRunning = false;
 					}
 				}
@@ -338,19 +340,19 @@ int main(int argc, char *argv[]) {
         RenderWeirdGradient(&GlobalBackBuffer, XOffset, YOffset);
 
 		// it uploads the RAM image to GPU memory
-        SDL_UpdateTexture(GlobalTexture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
+        SDL_UpdateTexture(GlobalBackBuffer.Texture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
 
         // memcpy(WindowSurface->pixels, GlobalBackBuffer.Memory,
         // GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
 
-        SDL_RenderTexture(Renderer, GlobalTexture, NULL, NULL);
+        SDL_RenderTexture(Renderer, GlobalBackBuffer.Texture, NULL, NULL);
         SDL_RenderPresent(Renderer);
     }
     if (GlobalBackBuffer.Memory) {
         munmap(GlobalBackBuffer.Memory,
 				GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
     }
-    if (GlobalTexture) SDL_DestroyTexture(GlobalTexture);
+    if (GlobalBackBuffer.Texture) SDL_DestroyTexture(GlobalBackBuffer.Texture);
 		SDL_DestroyAudioStream(AudioStream);
     SDL_DestroyRenderer(Renderer);
     SDL_Quit();
