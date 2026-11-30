@@ -3,6 +3,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_keycode.h>
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_oldnames.h>
 #include <SDL3/SDL_render.h>
@@ -21,11 +22,11 @@
 #include <time.h>
 
 #if defined(__x86_64__)
-    #if defined(_MSC_VER)
-        #include <intrin.h>
-    #else
-        #include <x86intrin.h>
-    #endif
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
 #endif
 
 using real32 = float;
@@ -41,7 +42,7 @@ global_variable bool GlobalRunning = true;
 
 struct sdl_window_buffer {
 	SDL_Texture *Texture;
-    void *Memory;
+	void *Memory;
 	int Width;
 	int Height;
 	int BytesPerPixel;
@@ -58,6 +59,7 @@ struct game_input {
 	bool ActionButton;
 };
 
+
 struct sdl_sound_output {
 	int SamplePerSecond;
 	int ToneHz;       			// The pitch of the sound 
@@ -65,7 +67,7 @@ struct sdl_sound_output {
 	uint32_t RunningSampleIndex;
 	int BytesPerSample;
 	int WavePeriod;
-	
+
 	// The actual SDL3 "pipe" we push audio
 	SDL_AudioStream* Stream;
 	int TargetBufferBytes; // How many bytes ahead of the play cursor we want to stay
@@ -73,7 +75,7 @@ struct sdl_sound_output {
 	int16* SampleBuffer; 	// The actual block of memory to write the math data
 };
 
-internal sdl_window_dimensions
+	internal sdl_window_dimensions
 GetRendererOutputDimensions(SDL_Renderer *Renderer) 
 {
 	sdl_window_dimensions Result = {};
@@ -106,14 +108,14 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
 	}
 
 	// Set Dimensions 
-    Buffer->Width = Width;
-    Buffer->Height = Height;
-    Buffer->BytesPerPixel = 4;
-    Buffer->Pitch = Buffer->Width * Buffer->BytesPerPixel;
+	Buffer->Width = Width;
+	Buffer->Height = Height;
+	Buffer->BytesPerPixel = 4;
+	Buffer->Pitch = Buffer->Width * Buffer->BytesPerPixel;
 
-    // Allocating the raw memory
-    size_t BufferSize = size_t(Buffer->Width) * size_t(Buffer->Height) * size_t(Buffer->BytesPerPixel);
-    void *NewMemory = mmap(0,
+	// Allocating the raw memory
+	size_t BufferSize = size_t(Buffer->Width) * size_t(Buffer->Height) * size_t(Buffer->BytesPerPixel);
+	void *NewMemory = mmap(0,
 			BufferSize,
 			PROT_READ | PROT_WRITE,
 			MAP_PRIVATE | MAP_ANONYMOUS,
@@ -125,13 +127,13 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
 	}
 	Buffer->Memory = NewMemory;
 
-    Buffer->Texture = SDL_CreateTexture(
-        Renderer,
-        SDL_PIXELFORMAT_ARGB8888,
-        SDL_TEXTUREACCESS_STREAMING,
-        Buffer->Width,
-        Buffer->Height
-    );
+	Buffer->Texture = SDL_CreateTexture(
+			Renderer,
+			SDL_PIXELFORMAT_ARGB8888,
+			SDL_TEXTUREACCESS_STREAMING,
+			Buffer->Width,
+			Buffer->Height
+			);
 	if (!Buffer->Texture) {
 		SDL_Log("SDL_CreateTexture failed: %s", SDL_GetError());
 		munmap(Buffer->Memory, BufferSize);
@@ -141,7 +143,7 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
 	return true;
 }
 
-internal void 
+	internal void 
 InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream) 
 {
 	SoundOutput->Stream = AudioStream;
@@ -186,52 +188,77 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
 // it calculates the each pixels and writes it to the RAM
 internal void
 RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) {
-    uint8_t *Row = (uint8_t *)Buffer->Memory;
-    for (int Y = 0; Y < Buffer->Height; ++Y) {
-        uint32_t *Pixel = (uint32_t *)Row;
-        for (int X = 0; X < Buffer->Width; ++X) {
-            uint8_t Blue = (X + BlueOffset);
-            uint8_t Green = (Y + GreenOffset);
-            uint8_t Red = 0;
-            uint8_t Alpha = 255;
+	uint8_t *Row = (uint8_t *)Buffer->Memory;
+	for (int Y = 0; Y < Buffer->Height; ++Y) {
+		uint32_t *Pixel = (uint32_t *)Row;
+		for (int X = 0; X < Buffer->Width; ++X) {
+			uint8_t Blue = (X + BlueOffset);
+			uint8_t Green = (Y + GreenOffset);
+			uint8_t Red = 0;
+			uint8_t Alpha = 255;
 
-            *Pixel++ = (uint32_t(Alpha) << 24) |
+			*Pixel++ = (uint32_t(Alpha) << 24) |
 				(uint32_t(Red) << 16) |
 				(uint32_t(Green) << 8) |
 				uint32_t(Blue);
-        }
-        Row += Buffer->Pitch;
-    }
+		}
+		Row += Buffer->Pitch;
+	}
 }
 
+struct key_state {
+	bool IsDown; 		    //held right now, persists across frame
+	int TransitionCount;	// down/up changes during this frame only
+};
+
+global_variable key_state Keys[SDL_SCANCODE_COUNT];
+
+// translate the SDL key event into an update to saved keyboard state
+internal void 
+HandleKeyboardEvent(bool *GlobalRunning,
+        const SDL_KeyboardEvent *KeyEvent) 
+{
+	if (KeyEvent->repeat) {
+		return;
+	}
+
+	key_state *State = &Keys[KeyEvent->scancode];
+	if (State->IsDown != KeyEvent->down) {
+		State->IsDown = KeyEvent->down;
+		++State->TransitionCount;
+	}
+	if (KeyEvent->key == SDLK_ESCAPE && KeyEvent->down) {
+		*GlobalRunning = false;
+	}
+}
 int main(int argc, char *argv[]) {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-        SDL_Log("SDL could not initialize! SDL error: %s\n", SDL_GetError());
-        return 1;
-    }
+	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+		SDL_Log("SDL could not initialize! SDL error: %s\n", SDL_GetError());
+		return 1;
+	}
 
-    
-    SDL_PropertiesID Props = SDL_CreateProperties();
-    SDL_SetStringProperty(Props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Handmade Zero");
-    SDL_SetNumberProperty(Props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 1280);
-    SDL_SetNumberProperty(Props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 720);
-    SDL_SetBooleanProperty(Props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
-    SDL_Window* Window = SDL_CreateWindowWithProperties(Props);
-    SDL_DestroyProperties(Props);
 
-    if (!Window) {
-        SDL_Log("Window could not be created! SDL_Error: %s\n", SDL_GetError());
-        SDL_Quit();
-        return 1;
-    }
-    SDL_Renderer* Renderer = SDL_CreateRenderer(Window, NULL);
+	SDL_PropertiesID Props = SDL_CreateProperties();
+	SDL_SetStringProperty(Props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Handmade Zero");
+	SDL_SetNumberProperty(Props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 1280);
+	SDL_SetNumberProperty(Props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 720);
+	SDL_SetBooleanProperty(Props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+	SDL_Window* Window = SDL_CreateWindowWithProperties(Props);
+	SDL_DestroyProperties(Props);
 
-    if (!Renderer) {
-        SDL_Log("Renderer creation failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(Window);
-        SDL_Quit();
-        return 1;
-    }
+	if (!Window) {
+		SDL_Log("Window could not be created! SDL_Error: %s\n", SDL_GetError());
+		SDL_Quit();
+		return 1;
+	}
+	SDL_Renderer* Renderer = SDL_CreateRenderer(Window, NULL);
+
+	if (!Renderer) {
+		SDL_Log("Renderer creation failed: %s\n", SDL_GetError());
+		SDL_DestroyWindow(Window);
+		SDL_Quit();
+		return 1;
+	}
 
 
 	if (!ResizeBackbuffer(Renderer, &GlobalBackBuffer, 1280, 720)) {
@@ -241,7 +268,7 @@ int main(int argc, char *argv[]) {
 		return 1;
 	}
 
-  // Telling SDL3; the kind of format we want to generate 
+	// Telling SDL3; the kind of format we want to generate 
 	SDL_AudioSpec AudioSpec = {};
 	AudioSpec.format = SDL_AUDIO_S16LE;   // Signed 16-bit Little Endian PCM
 	AudioSpec.channels = 2;
@@ -263,40 +290,54 @@ int main(int argc, char *argv[]) {
 	SoundOutput.BytesPerSample = sizeof(int16_t) * 2;
 
 
-    int XOffset = 0;
-    int YOffset = 0;
+	int XOffset = 0;
+	int YOffset = 0;
 
 	uint64_t PerfCountFrequency = SDL_GetPerformanceFrequency();	// returns the number of clock ticks per second 
 	uint64_t LastCounter = SDL_GetPerformanceCounter();				// returns high-resoultions timer ticks
 	uint64_t LastCycleCount = __rdtsc();
 
 	// Game Loop
-    while (GlobalRunning) {
+	while (GlobalRunning) {
+        // sets every TransitionCount to zero. It doesn't clear IsDown
+        // Each hold key must stay each frame
+		for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
+			Keys[i].TransitionCount = 0;
+		}
 		SDL_Event Event;
 		while (SDL_PollEvent(&Event)) {
 			if (Event.type == SDL_EVENT_QUIT ||
-				Event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+					Event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
 				GlobalRunning = false;
 			}
 			else if (Event.type == SDL_EVENT_WINDOW_RESIZED ||
-					 Event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+					Event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
 
 				sdl_window_dimensions NewDimensions =
 					GetRendererOutputDimensions(Renderer);
 
 				if (NewDimensions.Width>0 &&
-					NewDimensions.Height>0 &&
-					(NewDimensions.Width != GlobalBackBuffer.Width ||
-					 NewDimensions.Height != GlobalBackBuffer.Height)) {
-					SDL_Log("Resizing Backbuffer to %d x %d", NewDimensions.Width, NewDimensions.Width);
+						NewDimensions.Height>0 &&
+						(NewDimensions.Width != GlobalBackBuffer.Width ||
+						 NewDimensions.Height != GlobalBackBuffer.Height)) {
+					SDL_Log("Resizing Backbuffer to %d x %d", NewDimensions.Width, NewDimensions.Height);
 
 					if (!ResizeBackbuffer(Renderer, &GlobalBackBuffer,
-										  NewDimensions.Width, NewDimensions.Height)) {
+								NewDimensions.Width, NewDimensions.Height)) {
 						GlobalRunning = false;
 					}
 				}
 			}
-
+			else if (Event.type == SDL_EVENT_KEY_DOWN || Event.type == SDL_EVENT_KEY_UP) {
+				HandleKeyboardEvent(&GlobalRunning, &Event.key);
+			}
+			else if (Event.type == SDL_EVENT_WINDOW_FOCUS_LOST) 
+			{
+				for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
+					Keys[i].IsDown = false;
+					Keys[i].TransitionCount = 0;
+				}
+			}
 			if (!GlobalRunning) {
 				break; // stop processing events
 			}
@@ -307,54 +348,62 @@ int main(int argc, char *argv[]) {
 		}
 
 		game_input Input {};
-		const bool *KeyboardState = SDL_GetKeyboardState(NULL);
-		if (KeyboardState[SDL_SCANCODE_ESCAPE]) {
-			GlobalRunning = false;
-		}
-		if (KeyboardState[SDL_SCANCODE_W] || KeyboardState[SDL_SCANCODE_UP]) {
+
+		if (Keys[SDL_SCANCODE_W].IsDown ||
+				Keys[SDL_SCANCODE_UP].IsDown) {
 			Input.MoveY -= 4;
 			SoundOutput.ToneHz += 2;
 		}
-		if (KeyboardState[SDL_SCANCODE_S] || KeyboardState[SDL_SCANCODE_DOWN]) {
+
+		if (Keys[SDL_SCANCODE_S].IsDown ||
+				Keys[SDL_SCANCODE_DOWN].IsDown) {
 			Input.MoveY += 4;
 			SoundOutput.ToneHz -= 2;
 		}
-		if (KeyboardState[SDL_SCANCODE_A] || KeyboardState[SDL_SCANCODE_LEFT]) {
+
+		if (Keys[SDL_SCANCODE_A].IsDown ||
+				Keys[SDL_SCANCODE_LEFT].IsDown) {
 			Input.MoveX -= 4;
 		}
-		if (KeyboardState[SDL_SCANCODE_D] || KeyboardState[SDL_SCANCODE_RIGHT]) {
+
+		if (Keys[SDL_SCANCODE_D].IsDown ||
+				Keys[SDL_SCANCODE_RIGHT].IsDown) {
 			Input.MoveX += 4;
 		}
+
+		Input.ActionButton = Keys[SDL_SCANCODE_SPACE].IsDown;
+
 		if (SoundOutput.ToneHz < 50) SoundOutput.ToneHz = 50;
+
 		int TargetQueueBytes = (SoundOutput.SamplePerSecond / 15) * SoundOutput.BytesPerSample;
 		int CurrentQueueBytes = SDL_GetAudioStreamQueued(AudioStream); 
 
 		if (CurrentQueueBytes < TargetQueueBytes) {
 			InitAudioBuffer(&SoundOutput, AudioStream);
 		};
- 
 
-        XOffset += Input.MoveX;
-        YOffset += Input.MoveY;
 
-        RenderWeirdGradient(&GlobalBackBuffer, XOffset, YOffset);
+		XOffset += Input.MoveX;
+		YOffset += Input.MoveY;
+
+		RenderWeirdGradient(&GlobalBackBuffer, XOffset, YOffset);
 
 		// it uploads the RAM image to GPU memory
-        SDL_UpdateTexture(GlobalBackBuffer.Texture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
+		SDL_UpdateTexture(GlobalBackBuffer.Texture, NULL, GlobalBackBuffer.Memory, GlobalBackBuffer.Pitch);
 
-        // memcpy(WindowSurface->pixels, GlobalBackBuffer.Memory,
-        // GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
+		// memcpy(WindowSurface->pixels, GlobalBackBuffer.Memory,
+		// GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
 
-        SDL_RenderTexture(Renderer, GlobalBackBuffer.Texture, NULL, NULL);
-        SDL_RenderPresent(Renderer);
-    }
-    if (GlobalBackBuffer.Memory) {
-        munmap(GlobalBackBuffer.Memory,
+		SDL_RenderTexture(Renderer, GlobalBackBuffer.Texture, NULL, NULL);
+		SDL_RenderPresent(Renderer);
+	}
+	if (GlobalBackBuffer.Memory) {
+		munmap(GlobalBackBuffer.Memory,
 				GlobalBackBuffer.Width * GlobalBackBuffer.Height * GlobalBackBuffer.BytesPerPixel);
-    }
-    if (GlobalBackBuffer.Texture) SDL_DestroyTexture(GlobalBackBuffer.Texture);
-		SDL_DestroyAudioStream(AudioStream);
-    SDL_DestroyRenderer(Renderer);
-    SDL_Quit();
-    return 0;
+	}
+	if (GlobalBackBuffer.Texture) SDL_DestroyTexture(GlobalBackBuffer.Texture);
+	SDL_DestroyAudioStream(AudioStream);
+	SDL_DestroyRenderer(Renderer);
+	SDL_Quit();
+	return 0;
 }
