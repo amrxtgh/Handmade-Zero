@@ -168,11 +168,16 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
         }
         // generate (write numbers into our SampleBuffer array)
         int16_t* DestSample = SoundOutput->SampleBuffer;
-        float Period = (float)SoundOutput->SamplePerSecond / (float)SoundOutput->ToneHz;
-        for (int i = 0; i < SamplesToWrite; ++i) {
-            // sine wave generation 
-            float RadianPhase = 6.283185f * ((float)SoundOutput->RunningSampleIndex / Period);
-            int16_t SampleValue = (int16_t)(std::sin(RadianPhase) * SoundOutput->ToneVolume);
+        float SquareWavePeriod = (float)SoundOutput->SamplePerSecond / (float)SoundOutput->ToneHz;
+        float HalfSquareWavePeriod = SquareWavePeriod/2.0f;
+        for (int SampleIndex = 0; SampleIndex < SamplesToWrite; ++SampleIndex) {
+            float Time = float(SoundOutput->RunningSampleIndex)/HalfSquareWavePeriod;
+            int16_t SampleValue;
+            if (Time - (int)Time < 0.5f) {
+                SampleValue = SoundOutput->ToneVolume;
+            } else {
+                SampleValue = -SoundOutput->ToneVolume;
+            }
             *DestSample++ = SampleValue;
             *DestSample++ = SampleValue;
 
