@@ -143,15 +143,12 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
     return true;
 }
 
+// generate the chunk of sine wave samples
     internal void 
 InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream) 
 {
     SoundOutput->Stream = AudioStream;
 
-
-    // Calculate Latency rules 
-    real32 LatencySafetySecond = 1.0f/15.0f;
-    SoundOutput->TargetBufferBytes = SoundOutput->SamplePerSecond * SoundOutput->BytesPerSample * LatencySafetySecond;
 
     // Allocate the workspace buffer big enough to hold 1/30th of a second of audio max per frame
     // Only allocate if not already allocated (first call only)
@@ -181,6 +178,7 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
 
             SoundOutput->RunningSampleIndex++;
         }
+        // add the chunk to the SDL queue
         SDL_PutAudioStreamData(SoundOutput->Stream, SoundOutput->SampleBuffer, SamplesToWrite*SoundOutput->BytesPerSample);
     }
 }
@@ -214,7 +212,7 @@ struct key_state {
 global_variable key_state Keys[SDL_SCANCODE_COUNT];
 
 // translate the SDL key event into an update to saved keyboard state
-internal void 
+    internal void 
 HandleKeyboardEvent(bool *GlobalRunning,
         const SDL_KeyboardEvent *KeyEvent) 
 {
@@ -268,12 +266,13 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    // Telling SDL3; the kind of format we want to generate 
+    // Describing SDL3 the kind of format we want to generate 
     SDL_AudioSpec AudioSpec = {};
     AudioSpec.format = SDL_AUDIO_S16LE;   // Signed 16-bit Little Endian PCM
     AudioSpec.channels = 2;
     AudioSpec.freq = 48000;
 
+    // opeing the default playback device
     SDL_AudioStream *AudioStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
             &AudioSpec,
             NULL,
@@ -290,6 +289,7 @@ int main(int argc, char *argv[]) {
     SoundOutput.ToneHz = 256;
     SoundOutput.ToneVolume = 3000;
     SoundOutput.BytesPerSample = sizeof(int16_t) * 2;
+    SoundOutput.TargetBufferBytes = (SoundOutput.SamplePerSecond/15)*SoundOutput.BytesPerSample;
 
 
     int XOffset = 0;
@@ -378,11 +378,8 @@ int main(int argc, char *argv[]) {
         if (SoundOutput.ToneHz < 50) SoundOutput.ToneHz = 50;
 
         if (AudioStream) {
-            int TargetQueueBytes = 
-                (SoundOutput.SamplePerSecond / 15) *
-                SoundOutput.BytesPerSample;
             int QueueBytes = SDL_GetAudioStreamQueued(AudioStream); 
-            if (QueueBytes < TargetQueueBytes) {
+            if (QueueBytes < SoundOutput.TargetBufferBytes) {
                 InitAudioBuffer(&SoundOutput, AudioStream);
             };
         }
