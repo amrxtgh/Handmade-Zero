@@ -62,6 +62,7 @@ struct game_input {
 
 struct sdl_sound_output {
     int SamplePerSecond;
+    real32 Phase;
     int ToneHz;       			// The pitch of the sound 
     int16_t ToneVolume;
     uint32_t RunningSampleIndex;
@@ -143,7 +144,7 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
     return true;
 }
 
-// generate the chunk of sine wave samples
+// generate the chunk of square wave samples
     internal void 
 InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream) 
 {
@@ -168,21 +169,20 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
         }
         // generate (write numbers into our SampleBuffer array)
         int16_t* DestSample = SoundOutput->SampleBuffer;
-        float SquareWavePeriod = (float)SoundOutput->SamplePerSecond / (float)SoundOutput->ToneHz;
-        float HalfSquareWavePeriod = SquareWavePeriod/2.0f;
+
+        real32 TwoPi = 2.0f * Pi32;
+        real32 Phase = SoundOutput->Phase;
+        real32 PhaseStep = TwoPi*SoundOutput->ToneHz/SoundOutput->SamplePerSecond;
+
         for (int SampleIndex = 0; SampleIndex < SamplesToWrite; ++SampleIndex) {
-            float Time = float(SoundOutput->RunningSampleIndex)/HalfSquareWavePeriod;
-            int16_t SampleValue;
-            if (Time - (int)Time < 0.5f) {
-                SampleValue = SoundOutput->ToneVolume;
-            } else {
-                SampleValue = -SoundOutput->ToneVolume;
-            }
+            int16_t SampleValue = (int16_t)(std::sin(Phase) * SoundOutput->ToneVolume);
+
             *DestSample++ = SampleValue;
             *DestSample++ = SampleValue;
 
-            SoundOutput->RunningSampleIndex++;
+            Phase = std::fmod(Phase+PhaseStep, TwoPi);
         }
+        SoundOutput->Phase = Phase;
         // add the chunk to the SDL queue
         SDL_PutAudioStreamData(SoundOutput->Stream, SoundOutput->SampleBuffer, SamplesToWrite*SoundOutput->BytesPerSample);
     }
@@ -284,8 +284,6 @@ int main(int argc, char *argv[]) {
             NULL);
     if (!AudioStream) {
         SDL_Log("Failed to open audio device stream: %s\n", SDL_GetError());
-    } else {
-        SDL_ResumeAudioStreamDevice(AudioStream);
     }
 
 
@@ -295,6 +293,11 @@ int main(int argc, char *argv[]) {
     SoundOutput.ToneVolume = 3000;
     SoundOutput.BytesPerSample = sizeof(int16_t) * 2;
     SoundOutput.TargetBufferBytes = (SoundOutput.SamplePerSecond/15)*SoundOutput.BytesPerSample;
+    if (AudioStream) {
+        InitAudioBuffer(&SoundOutput, AudioStream);
+        InitAudioBuffer(&SoundOutput, AudioStream);
+        SDL_ResumeAudioStreamDevice(AudioStream);
+    }
 
 
     int XOffset = 0;
