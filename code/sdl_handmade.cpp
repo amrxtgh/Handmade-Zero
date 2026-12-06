@@ -144,7 +144,7 @@ ResizeBackbuffer(SDL_Renderer *Renderer, sdl_window_buffer *Buffer, int Width, i
     return true;
 }
 
-// generate the chunk of square wave samples
+// generate the chunk of sin wave samples
     internal void 
 InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream) 
 {
@@ -180,6 +180,7 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
             *DestSample++ = SampleValue;
             *DestSample++ = SampleValue;
 
+            // fmod removes complete TwoPi cycles and keeps the remainder
             Phase = std::fmod(Phase+PhaseStep, TwoPi);
         }
         SoundOutput->Phase = Phase;
@@ -287,6 +288,7 @@ int main(int argc, char *argv[]) {
     }
 
 
+    // prepare the audio state, fills the audio queue and starts playback
     sdl_sound_output SoundOutput = {};
     SoundOutput.SamplePerSecond = 48000;
     SoundOutput.ToneHz = 256;
@@ -294,6 +296,7 @@ int main(int argc, char *argv[]) {
     SoundOutput.BytesPerSample = sizeof(int16_t) * 2;
     SoundOutput.TargetBufferBytes = (SoundOutput.SamplePerSecond/15)*SoundOutput.BytesPerSample;
     if (AudioStream) {
+        // here two calls fills the 12800-byte target
         InitAudioBuffer(&SoundOutput, AudioStream);
         InitAudioBuffer(&SoundOutput, AudioStream);
         SDL_ResumeAudioStreamDevice(AudioStream);
