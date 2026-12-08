@@ -63,7 +63,7 @@ struct game_input {
 struct sdl_sound_output {
     int SamplePerSecond;
     real32 Phase;
-    int ToneHz;       			// The pitch of the sound 
+    real32 ToneHz;       			// The pitch of the sound 
     int16_t ToneVolume;
     uint32_t RunningSampleIndex;
     int BytesPerSample;
@@ -156,6 +156,10 @@ InitAudioBuffer(sdl_sound_output *SoundOutput, SDL_AudioStream *AudioStream)
     if (SoundOutput->SampleBuffer == NULL) {
         SoundOutput->MaxSamplesPerFrame = SoundOutput->SamplePerSecond / 30;
         SoundOutput->SampleBuffer = (int16_t*)SDL_malloc(SoundOutput->MaxSamplesPerFrame * SoundOutput->BytesPerSample);
+        if (SoundOutput->SampleBuffer == NULL) {
+            SDL_Log("SDL_malloc for sample buffer failed: %s", SDL_GetError());
+            return;
+        }
     }
 
     // Look at the `SoundOutput` structure and execute three phase:
@@ -200,8 +204,8 @@ RenderWeirdGradient(sdl_window_buffer *Buffer, int BlueOffset, int GreenOffset) 
             uint8_t Green = (Y + GreenOffset);
             uint8_t Red = 0;
             uint8_t Alpha = 255;
-
             *Pixel++ = (uint32_t(Alpha) << 24) |
+
                 (uint32_t(Red) << 16) |
                 (uint32_t(Green) << 8) |
                 uint32_t(Blue);
@@ -279,7 +283,8 @@ int main(int argc, char *argv[]) {
     AudioSpec.freq = 48000;
 
     // opeing the default playback device
-    SDL_AudioStream *AudioStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+    SDL_AudioStream *AudioStream = SDL_OpenAudioDeviceStream(
+            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
             &AudioSpec,
             NULL,
             NULL);
@@ -291,7 +296,7 @@ int main(int argc, char *argv[]) {
     // prepare the audio state, fills the audio queue and starts playback
     sdl_sound_output SoundOutput = {};
     SoundOutput.SamplePerSecond = 48000;
-    SoundOutput.ToneHz = 256;
+    SoundOutput.ToneHz = 256.0f;
     SoundOutput.ToneVolume = 3000;
     SoundOutput.BytesPerSample = sizeof(int16_t) * 2;
     SoundOutput.TargetBufferBytes = (SoundOutput.SamplePerSecond/15)*SoundOutput.BytesPerSample;
@@ -308,7 +313,6 @@ int main(int argc, char *argv[]) {
 
     uint64_t PerfCountFrequency = SDL_GetPerformanceFrequency();	// returns the number of clock ticks per second 
     uint64_t LastCounter = SDL_GetPerformanceCounter();				// returns high-resoultions timer ticks
-    uint64_t LastCycleCount = __rdtsc();
 
     // Game Loop
     while (GlobalRunning) {
@@ -359,19 +363,25 @@ int main(int argc, char *argv[]) {
         if (!GlobalRunning) {
             break; // leave the game loop before rendering
         }
+        // after processing events
+        uint64_t CurrentCounter = SDL_GetPerformanceCounter();
+        uint64_t ElapsedTicks = CurrentCounter - LastCounter;
+        real32 DeltaTime = (real32)ElapsedTicks/(real32)PerfCountFrequency;
+        LastCounter = CurrentCounter;
 
         game_input Input {};
+        real32 ToneDirection = 0.0f;
 
         if (Keys[SDL_SCANCODE_W].IsDown ||
                 Keys[SDL_SCANCODE_UP].IsDown) {
             Input.MoveY -= 4;
-            SoundOutput.ToneHz += 2;
+            ToneDirection += 1.0f;
         }
 
         if (Keys[SDL_SCANCODE_S].IsDown ||
                 Keys[SDL_SCANCODE_DOWN].IsDown) {
             Input.MoveY += 4;
-            SoundOutput.ToneHz -= 2;
+            ToneDirection -= 1.0f;
         }
 
         if (Keys[SDL_SCANCODE_A].IsDown ||
@@ -386,7 +396,9 @@ int main(int argc, char *argv[]) {
 
         Input.ActionButton = Keys[SDL_SCANCODE_SPACE].IsDown;
 
-        if (SoundOutput.ToneHz < 50) SoundOutput.ToneHz = 50;
+        SoundOutput.ToneHz += ToneDirection * 120.0f * DeltaTime;
+        if (SoundOutput.ToneHz < 50.0f) SoundOutput.ToneHz = 50.0f;
+        if (SoundOutput.ToneHz > 4000.0f) SoundOutput.ToneHz = 4000.0f;
 
         if (AudioStream) {
             int QueueBytes = SDL_GetAudioStreamQueued(AudioStream); 
